@@ -1,0 +1,72 @@
+name: Cosmic Merge Web Preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - manifest.json
+      - .github/workflows/web-preview.yml
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: cosmic-web-preview
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare verified game
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile,stat
+
+          envelope=json.loads(pathlib.Path('manifest.json').read_text())
+          m=json.loads(envelope['payload'])
+          assert m['appId']=='com.cosmicmerge.game'
+
+          version=int(m['version'])
+          archive=pathlib.Path(f'bundle-{version}.zip')
+          data=archive.read_bytes()
+
+          assert len(data)==m['size']
+          assert hashlib.sha256(data).hexdigest()==m['sha256']
+
+          root=pathlib.Path('preview')
+          root.mkdir()
+
+          with zipfile.ZipFile(archive) as z:
+              assert z.testzip() is None
+              for i in z.infolist():
+                  p=pathlib.PurePosixPath(i.filename)
+                  assert not p.is_absolute()
+                  assert '..' not in p.parts
+                  assert not stat.S_ISLNK(i.external_attr >> 16)
+              z.extractall(root)
+
+          assert (root/'index.html').is_file()
+          (root/'.nojekyll').touch()
+          print(f'Verified OTA: {version}')
+          PY
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: preview
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish game
+        id: deployment
+        uses: actions/deploy-pages@v4
